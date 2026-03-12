@@ -3,6 +3,7 @@ package automation
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-rod/rod"
 )
@@ -82,13 +83,15 @@ func (e *Engine) CaptureGenerationIDs() ([]string, error) {
 		return nil, err
 	}
 
-	// Wait for the API response
+	// Wait for the API response (60s hard timeout).
 	select {
 	case err := <-done:
 		if err != nil {
 			return nil, err
 		}
 		return mediaIDs, nil
+	case <-time.After(60 * time.Second):
+		return nil, fmt.Errorf("timeout: no generation API response within 60s")
 	case <-e.ctx.Done():
 		return nil, fmt.Errorf("context cancelled while waiting for generation response")
 	}

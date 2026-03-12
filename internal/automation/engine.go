@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -14,6 +15,7 @@ import (
 
 // Engine orchestrates the full prompt-to-video pipeline.
 type Engine struct {
+	mu         sync.Mutex
 	browserMgr *browser.Manager
 	wailsCtx   context.Context
 	ctx        context.Context
@@ -23,7 +25,7 @@ type Engine struct {
 
 // NewEngine creates an automation engine.
 func NewEngine(wailsCtx context.Context, browserMgr *browser.Manager, settings *models.AppSettings) *Engine {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(wailsCtx)
 	return &Engine{
 		browserMgr: browserMgr,
 		wailsCtx:   wailsCtx,
@@ -35,14 +37,19 @@ func NewEngine(wailsCtx context.Context, browserMgr *browser.Manager, settings *
 
 // UpdateSettings allows live settings update.
 func (e *Engine) UpdateSettings(s *models.AppSettings) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.settings = s
 }
 
 // Cancel stops the current pipeline execution.
 func (e *Engine) Cancel() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.cancel()
-	// Create new context for future runs
-	e.ctx, e.cancel = context.WithCancel(context.Background())
+	// Create new context for future runs, derived from wailsCtx
+	// so it is cancelled when the app shuts down.
+	e.ctx, e.cancel = context.WithCancel(e.wailsCtx)
 }
 
 // RunPrompt executes the full pipeline for a single task:

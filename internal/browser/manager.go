@@ -52,25 +52,24 @@ func (m *Manager) Connect() error {
 }
 
 // EnsureConnected checks if connection is alive, reconnects if dead.
+// Uses connectLocked which has its own idempotency guard.
 func (m *Manager) EnsureConnected() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	if m.connected && m.page != nil {
-		// Ping test: try getting page info
-		if _, err := m.page.Info(); err == nil {
-			return nil // Connection alive
-		}
-		// Connection dead — clean up stale state
-		fmt.Println("CDP connection lost, reconnecting...")
-		m.cleanupLocked()
-	}
-
 	return m.connectLocked()
 }
 
 // connectLocked performs the actual connection (caller must hold mu).
 func (m *Manager) connectLocked() error {
+	// Idempotency guard: skip if already connected with a live page.
+	if m.connected && m.page != nil {
+		if _, err := m.page.Info(); err == nil {
+			return nil
+		}
+		// Stale connection — clean up before reconnecting.
+		m.cleanupLocked()
+	}
+
 	m.emitStatus("connecting", "")
 
 	// Step 1: Try existing Chrome
@@ -92,12 +91,18 @@ func (m *Manager) connectLocked() error {
 	}
 	m.browser = browser
 
-	// Step 4: Create stealth page
+	// Step 4: Create stealth page.
+	// stealth.Page() opens about:blank and injects anti-detection JS via
+	// EvalOnNewDocument. Give Chrome a moment to fully attach the CDP session
+	// before any subsequent calls (Navigate, Info, etc.) use the page.
 	page, err := stealth.Page(browser)
 	if err != nil {
 		m.emitStatus("error", err.Error())
 		return err
 	}
+	// Brief wait for the blank page's CDP session to be fully ready.
+	time.Sleep(300 * time.Millisecond)
+
 	m.page = page
 	m.connected = true
 	m.emitStatus("connected", "")
@@ -151,14 +156,14 @@ func (m *Manager) GetBrowser() *rod.Browser {
 }
 
 // GetTokens returns cached tokens, or extracts fresh ones.
-// Auto-reconnects if the CDP connection is dead.
+// Holds the lock for the full ensure+extract sequence to prevent races.
 func (m *Manager) GetTokens() (*AuthTokens, error) {
-	if err := m.EnsureConnected(); err != nil {
-		return nil, fmt.Errorf("browser not connected: %w", err)
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if err := m.connectLocked(); err != nil {
+		return nil, fmt.Errorf("browser not connected: %w", err)
+	}
 
 	// Use cached if fresh enough (< 10 minutes)
 	if m.tokens != nil && time.Since(m.tokens.ExtractedAt) < 10*time.Minute {
@@ -188,27 +193,57 @@ func (m *Manager) RefreshTokens() error {
 }
 
 // NavigateToVideoPage opens the Google Labs video generation page.
-// Auto-reconnects if the CDP connection is dead.
+// Holds the lock for the full ensure+navigate sequence to prevent races.
+// Retries once on transient CDP errors (context canceled, closed connection).
 func (m *Manager) NavigateToVideoPage() error {
-	// EnsureConnected handles its own locking
-	if err := m.EnsureConnected(); err != nil {
-		return fmt.Errorf("browser not connected: %w", err)
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	info, err := m.page.Info()
+	if err := m.connectLocked(); err != nil {
+		return fmt.Errorf("browser not connected: %w", err)
+	}
+
+	err := m.navigateLocked()
+	if err == nil {
+		return nil
+	}
+
+	// Only retry on transient CDP errors; non-transient failures (404, auth) won't benefit.
+	errStr := err.Error()
+	isTransient := strings.Contains(errStr, "context canceled") ||
+		strings.Contains(errStr, "context deadline exceeded") ||
+		strings.Contains(errStr, "closed") ||
+		strings.Contains(errStr, "EOF")
+	if !isTransient {
+		return err
+	}
+
+	fmt.Printf("navigate transient error: %v — retrying after reconnect\n", err)
+	m.cleanupLocked()
+	if err := m.connectLocked(); err != nil {
+		return fmt.Errorf("reconnect failed: %w", err)
+	}
+	return m.navigateLocked()
+}
+
+// navigateLocked performs the actual navigation (caller must hold mu).
+func (m *Manager) navigateLocked() error {
+	// Use a 30-second timeout for the entire navigate+wait sequence.
+	page := m.page.Timeout(30 * time.Second)
+
+	info, err := page.Info()
 	if err == nil && strings.Contains(info.URL, "labs.google") {
 		return nil // Already there
 	}
 
-	if err := m.page.Navigate(googleLabsVideoURL); err != nil {
+	if err := page.Navigate(googleLabsVideoURL); err != nil {
 		return err
 	}
-	m.page.MustWaitStable()
-	// Wait for Slate editor to appear
-	_, err = m.page.Element("[data-slate-editor]")
+	if err := page.WaitStable(1 * time.Second); err != nil {
+		return fmt.Errorf("wait stable: %w", err)
+	}
+	// Wait for Slate editor to appear (up to the 30s timeout).
+	_, err = page.Element("[data-slate-editor]")
 	return err
 }
 

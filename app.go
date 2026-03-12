@@ -188,6 +188,20 @@ func (a *App) StartGeneration(taskID int64) error {
 	runtime.EventsEmit(a.ctx, "task:updated", task)
 
 	go func() {
+		// Recover from panics (e.g. rod's Must* methods) so the task
+		// gets marked as failed instead of silently crashing the goroutine.
+		defer func() {
+			if r := recover(); r != nil {
+				errMsg := fmt.Sprintf("panic: %v", r)
+				fmt.Printf("ERROR: RunPrompt panicked for task %d: %s\n", task.ID, errMsg)
+				a.db.UpdateTaskStatus(task.ID, models.StatusFailed)
+				a.db.UpdateTaskError(task.ID, errMsg)
+				if updated, _ := a.db.GetTask(task.ID); updated != nil {
+					runtime.EventsEmit(a.ctx, "task:updated", updated)
+				}
+			}
+		}()
+
 		result, err := a.engine.RunPrompt(task)
 		if err != nil {
 			if dbErr := a.db.UpdateTaskStatus(task.ID, models.StatusFailed); dbErr != nil {
