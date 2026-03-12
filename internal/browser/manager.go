@@ -48,7 +48,29 @@ func (m *Manager) UpdateSettings(s *models.AppSettings) {
 func (m *Manager) Connect() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.connectLocked()
+}
 
+// EnsureConnected checks if connection is alive, reconnects if dead.
+func (m *Manager) EnsureConnected() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.connected && m.page != nil {
+		// Ping test: try getting page info
+		if _, err := m.page.Info(); err == nil {
+			return nil // Connection alive
+		}
+		// Connection dead — clean up stale state
+		fmt.Println("CDP connection lost, reconnecting...")
+		m.cleanupLocked()
+	}
+
+	return m.connectLocked()
+}
+
+// connectLocked performs the actual connection (caller must hold mu).
+func (m *Manager) connectLocked() error {
 	m.emitStatus("connecting", "")
 
 	// Step 1: Try existing Chrome
@@ -83,11 +105,8 @@ func (m *Manager) Connect() error {
 	return nil
 }
 
-// Disconnect releases rod connection but doesn't kill Chrome (preserves session).
-func (m *Manager) Disconnect() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+// cleanupLocked releases stale resources (caller must hold mu).
+func (m *Manager) cleanupLocked() {
 	if m.page != nil {
 		m.page.Close()
 		m.page = nil
@@ -98,6 +117,14 @@ func (m *Manager) Disconnect() error {
 	}
 	m.connected = false
 	m.tokens = nil
+}
+
+// Disconnect releases rod connection but doesn't kill Chrome (preserves session).
+func (m *Manager) Disconnect() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.cleanupLocked()
 	m.emitStatus("disconnected", "")
 	return nil
 }
@@ -124,7 +151,12 @@ func (m *Manager) GetBrowser() *rod.Browser {
 }
 
 // GetTokens returns cached tokens, or extracts fresh ones.
+// Auto-reconnects if the CDP connection is dead.
 func (m *Manager) GetTokens() (*AuthTokens, error) {
+	if err := m.EnsureConnected(); err != nil {
+		return nil, fmt.Errorf("browser not connected: %w", err)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -156,13 +188,15 @@ func (m *Manager) RefreshTokens() error {
 }
 
 // NavigateToVideoPage opens the Google Labs video generation page.
+// Auto-reconnects if the CDP connection is dead.
 func (m *Manager) NavigateToVideoPage() error {
+	// EnsureConnected handles its own locking
+	if err := m.EnsureConnected(); err != nil {
+		return fmt.Errorf("browser not connected: %w", err)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	if !m.connected || m.page == nil {
-		return fmt.Errorf("browser not connected")
-	}
 
 	info, err := m.page.Info()
 	if err == nil && strings.Contains(info.URL, "labs.google") {
