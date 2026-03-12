@@ -67,34 +67,34 @@ func (m *Manager) connectLocked() error {
 			return nil
 		}
 		// Stale connection — clean up before reconnecting.
+		fmt.Println("CDP connection stale, reconnecting...")
 		m.cleanupLocked()
 	}
 
 	m.emitStatus("connecting", "")
 
-	// Step 1: Try existing Chrome
-	wsURL, err := m.tryConnectExisting()
+	browser, err := m.connectBrowser()
 	if err != nil {
-		// Step 2: Launch new Chrome
-		wsURL, err = LaunchChrome(m.settings.ChromePath, m.settings.DebugPort, m.settings.UserDataDir)
-		if err != nil {
-			m.emitStatus("error", err.Error())
-			return err
-		}
-	}
-
-	// Step 3: Connect rod
-	browser := rod.New().ControlURL(wsURL)
-	if err := browser.Connect(); err != nil {
 		m.emitStatus("error", err.Error())
 		return err
 	}
 	m.browser = browser
 
-	// Step 4: Create stealth page.
-	// stealth.Page() opens about:blank and injects anti-detection JS via
-	// EvalOnNewDocument. Give Chrome a moment to fully attach the CDP session
-	// before any subsequent calls (Navigate, Info, etc.) use the page.
+	// Try to reuse an existing page that's already at labs.google
+	// (avoids creating a new tab every reconnection).
+	if pages, pErr := browser.Pages(); pErr == nil {
+		for _, p := range pages {
+			if info, iErr := p.Info(); iErr == nil && strings.Contains(info.URL, "labs.google") {
+				fmt.Println("Reusing existing labs.google page")
+				m.page = p
+				m.connected = true
+				m.emitStatus("connected", "")
+				return nil
+			}
+		}
+	}
+
+	// No existing page — create a new stealth page.
 	page, err := stealth.Page(browser)
 	if err != nil {
 		m.emitStatus("error", err.Error())
@@ -106,25 +106,50 @@ func (m *Manager) connectLocked() error {
 	m.page = page
 	m.connected = true
 	m.emitStatus("connected", "")
-
 	return nil
 }
 
-// cleanupLocked releases stale resources (caller must hold mu).
+// connectBrowser connects rod to Chrome (existing or freshly launched).
+// If connecting to an existing Chrome fails (stale WS URL), it falls back to
+// launching a new Chrome instance.
+func (m *Manager) connectBrowser() (*rod.Browser, error) {
+	// Try existing Chrome first.
+	wsURL, err := m.tryConnectExisting()
+	if err == nil {
+		browser := rod.New().ControlURL(wsURL)
+		if err := browser.Connect(); err == nil {
+			return browser, nil
+		}
+		fmt.Printf("Existing Chrome WS stale (%v), launching fresh Chrome\n", err)
+	}
+
+	// Launch new Chrome.
+	wsURL, err = LaunchChrome(m.settings.ChromePath, m.settings.DebugPort, m.settings.UserDataDir)
+	if err != nil {
+		return nil, err
+	}
+	browser := rod.New().ControlURL(wsURL)
+	if err := browser.Connect(); err != nil {
+		return nil, fmt.Errorf("connect to fresh Chrome: %w", err)
+	}
+	return browser, nil
+}
+
+// cleanupLocked releases stale rod resources (caller must hold mu).
+// IMPORTANT: Does NOT call browser.Close() — that sends Browser.close CDP
+// command which kills Chrome entirely, destroying the user's Google session
+// and causing EOF on reconnect. Instead, we just nil the references and let
+// the WebSocket be cleaned up by GC.
 func (m *Manager) cleanupLocked() {
-	if m.page != nil {
-		m.page.Close()
-		m.page = nil
-	}
-	if m.browser != nil {
-		m.browser.Close()
-		m.browser = nil
-	}
+	// Don't close the page or browser — just drop references.
+	// Chrome process keeps running with the user's session intact.
+	m.page = nil
+	m.browser = nil
 	m.connected = false
 	m.tokens = nil
 }
 
-// Disconnect releases rod connection but doesn't kill Chrome (preserves session).
+// Disconnect releases rod connection. Does NOT kill Chrome (preserves session).
 func (m *Manager) Disconnect() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -132,6 +157,20 @@ func (m *Manager) Disconnect() error {
 	m.cleanupLocked()
 	m.emitStatus("disconnected", "")
 	return nil
+}
+
+// Shutdown fully closes Chrome. Called on app exit.
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.browser != nil {
+		m.browser.Close() // Sends Browser.close → kills Chrome
+	}
+	m.page = nil
+	m.browser = nil
+	m.connected = false
+	m.tokens = nil
 }
 
 // IsConnected returns current connection state.
@@ -228,8 +267,8 @@ func (m *Manager) NavigateToVideoPage() error {
 
 // navigateLocked performs the actual navigation (caller must hold mu).
 func (m *Manager) navigateLocked() error {
-	// Use a 30-second timeout for the entire navigate+wait sequence.
-	page := m.page.Timeout(30 * time.Second)
+	// Use a 60-second timeout for the entire navigate+wait sequence.
+	page := m.page.Timeout(60 * time.Second)
 
 	info, err := page.Info()
 	if err == nil && strings.Contains(info.URL, "labs.google") {
@@ -239,12 +278,17 @@ func (m *Manager) navigateLocked() error {
 	if err := page.Navigate(googleLabsVideoURL); err != nil {
 		return err
 	}
-	if err := page.WaitStable(1 * time.Second); err != nil {
-		return fmt.Errorf("wait stable: %w", err)
+	// Wait for the page to stabilize (no network activity for 2s).
+	if err := page.WaitStable(2 * time.Second); err != nil {
+		fmt.Printf("warn: WaitStable: %v (continuing anyway)\n", err)
 	}
-	// Wait for Slate editor to appear (up to the 30s timeout).
-	_, err = page.Element("[data-slate-editor]")
-	return err
+	// Try to find the Slate editor (5s soft timeout).
+	// Google Labs UI may change — don't hard-fail if the editor isn't found.
+	editorPage := m.page.Timeout(5 * time.Second)
+	if _, err := editorPage.Element("[data-slate-editor]"); err != nil {
+		fmt.Printf("warn: Slate editor not found within 5s (page may still be usable): %v\n", err)
+	}
+	return nil
 }
 
 // GetDebugInfo returns browser status info for the Settings page.

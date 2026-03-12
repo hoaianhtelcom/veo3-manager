@@ -56,7 +56,7 @@ func (a *App) startup(ctx context.Context) {
 // shutdown is called when the app is closing.
 func (a *App) shutdown(ctx context.Context) {
 	if a.browserMgr != nil {
-		a.browserMgr.Disconnect()
+		a.browserMgr.Shutdown()
 	}
 	if a.db != nil {
 		a.db.Close()
