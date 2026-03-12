@@ -48,6 +48,7 @@ export interface BrowserStatus {
   chromeVersion: string;
   debugPort: number;
   pageURL: string;
+  status?: string;
 }
 
 // Helpers to convert between Go JSON strings and frontend arrays

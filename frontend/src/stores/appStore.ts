@@ -30,6 +30,7 @@ export const useAppStore = create<AppState>((set) => ({
           chromeVersion: info?.chromeVersion || "",
           debugPort: info?.debugPort || 0,
           pageURL: info?.pageURL || "",
+          status: info?.status as string || (info?.connected ? "connected" : "disconnected"),
         },
       });
     } catch {

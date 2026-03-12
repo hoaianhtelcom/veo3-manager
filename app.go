@@ -44,6 +44,13 @@ func (a *App) startup(ctx context.Context) {
 	a.settings = a.db.GetAllSettings()
 	a.browserMgr = browser.NewManager(ctx, a.settings)
 	a.engine = automation.NewEngine(ctx, a.browserMgr, a.settings)
+
+	// Auto-connect to Chrome in background
+	go func() {
+		if err := a.browserMgr.Connect(); err != nil {
+			fmt.Printf("Auto-connect Chrome failed: %v\n", err)
+		}
+	}()
 }
 
 // shutdown is called when the app is closing.

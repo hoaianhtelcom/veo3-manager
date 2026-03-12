@@ -8,6 +8,7 @@ import { CreateButton } from "../components/create/CreateButton";
 import { AutomationStatus } from "../components/create/AutomationStatus";
 import { useAppStore } from "../stores/appStore";
 import { useVideoStore } from "../stores/videoStore";
+import { ConnectBrowser } from "../../wailsjs/go/main/App";
 import type { AspectRatio, Resolution, Duration } from "../types";
 
 export function CreateVideo() {
@@ -19,7 +20,7 @@ export function CreateVideo() {
   const [tags, setTags] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const { browserStatus, setCurrentPage } = useAppStore();
+  const { browserStatus, setCurrentPage, checkBrowser } = useAppStore();
   const { createTask, startGeneration, automationStep } = useVideoStore();
 
   const handleCreate = async () => {
@@ -29,16 +30,23 @@ export function CreateVideo() {
     }
 
     if (!browserStatus.connected) {
-      toast.error(
-        "CDP chưa kết nối trình duyệt. Vui lòng kiểm tra Cài đặt.",
-        {
-          action: {
-            label: "Đi đến Cài đặt",
-            onClick: () => setCurrentPage("settings"),
-          },
-        }
-      );
-      return;
+      // Lazy reconnect: try once before giving up
+      try {
+        toast.info("Đang kết nối Chrome...");
+        await ConnectBrowser();
+        await checkBrowser();
+      } catch {
+        toast.error(
+          "CDP chưa kết nối trình duyệt. Vui lòng kiểm tra Cài đặt.",
+          {
+            action: {
+              label: "Đi đến Cài đặt",
+              onClick: () => setCurrentPage("settings"),
+            },
+          }
+        );
+        return;
+      }
     }
 
     setLoading(true);

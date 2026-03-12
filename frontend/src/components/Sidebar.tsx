@@ -1,4 +1,4 @@
-import { Video, Library, Settings, Wifi, WifiOff } from "lucide-react";
+import { Video, Library, Settings, Wifi, WifiOff, Loader2 } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 
 const navItems = [
@@ -44,7 +44,12 @@ export function Sidebar() {
       {/* Browser Status */}
       <div className="px-4 py-4 border-t border-gray-800/60">
         <div className="flex items-center gap-2.5">
-          {browserStatus.connected ? (
+          {browserStatus.status === "connecting" ? (
+            <>
+              <Loader2 size={14} className="text-amber-400 animate-spin" />
+              <span className="text-xs text-amber-400">Đang kết nối...</span>
+            </>
+          ) : browserStatus.connected ? (
             <>
               <Wifi size={14} className="text-emerald-400" />
               <span className="text-xs text-emerald-400">CDP Kết nối</span>
