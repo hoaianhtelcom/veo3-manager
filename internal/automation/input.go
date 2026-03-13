@@ -16,11 +16,11 @@ func (e *Engine) InputPrompt(prompt string) error {
 		return fmt.Errorf("no active page")
 	}
 
-	// Focus Slate editor (15s timeout — page may still be loading)
-	editorPage := page.Timeout(15 * time.Second)
+	// Focus Slate editor (10s timeout — navigateLocked already verified it exists)
+	editorPage := page.Timeout(10 * time.Second)
 	editor, err := editorPage.Element("[data-slate-editor]")
 	if err != nil {
-		return fmt.Errorf("slate editor not found within 15s: %w", err)
+		return fmt.Errorf("slate editor not found (ensure page is on /project/ URL): %w", err)
 	}
 	editor.MustClick()
 	time.Sleep(200 * time.Millisecond)

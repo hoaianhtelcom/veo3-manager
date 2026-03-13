@@ -273,16 +273,20 @@ func (m *Manager) navigateLocked() error {
 
 	info, err := page.Info()
 	if err == nil && strings.Contains(info.URL, "labs.google") && strings.Contains(info.URL, "/project/") {
-		return nil // Already on a project page
+		// Already on a project page — verify Slate editor is present
+		if m.hasSlateEditor(3 * time.Second) {
+			return nil
+		}
+		fmt.Println("On project page but Slate editor not found, reloading...")
 	}
 
 	// If on the project list page, click "New project" to enter the editor.
 	if err == nil && strings.Contains(info.URL, "labs.google/fx/tools/flow") && !strings.Contains(info.URL, "/project/") {
 		fmt.Println("On project list — clicking New project...")
-		if clickErr := m.clickNewProject(page); clickErr == nil {
+		if clickErr := m.clickNewProject(page); clickErr == nil && m.hasSlateEditor(10*time.Second) {
 			return nil
 		}
-		fmt.Printf("warn: clickNewProject failed, navigating directly\n")
+		fmt.Println("warn: clickNewProject failed or no editor, navigating directly")
 	}
 
 	// Navigate to Flow page.
@@ -295,9 +299,25 @@ func (m *Manager) navigateLocked() error {
 
 	// Click "New project" to enter the project editor.
 	if err := m.clickNewProject(page); err != nil {
-		fmt.Printf("warn: clickNewProject: %v (page may still be usable)\n", err)
+		return fmt.Errorf("could not enter project editor: %w", err)
+	}
+
+	// Wait for Slate editor to appear (critical for automation)
+	if !m.hasSlateEditor(15 * time.Second) {
+		return fmt.Errorf("navigated to project page but Slate editor not found")
 	}
 	return nil
+}
+
+// hasSlateEditor checks if the Slate editor is present on the page within a timeout.
+func (m *Manager) hasSlateEditor(timeout time.Duration) bool {
+	editorPage := m.page.Timeout(timeout)
+	_, err := editorPage.Element("[data-slate-editor]")
+	if err != nil {
+		fmt.Printf("warn: Slate editor not found within %v: %v\n", timeout, err)
+		return false
+	}
+	return true
 }
 
 // clickNewProject finds and clicks the "New project" button on the project list page.
@@ -310,14 +330,17 @@ func (m *Manager) clickNewProject(page *rod.Page) error {
 		text, _ := btn.Text()
 		if strings.Contains(text, "New project") {
 			btn.MustClick()
-			time.Sleep(2 * time.Second)
-			// Verify we're now on a project page.
-			info, err := page.Info()
-			if err == nil && strings.Contains(info.URL, "/project/") {
-				fmt.Printf("Navigated to project: %s\n", info.URL)
-				return nil
+			// Wait for URL to change to /project/
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				time.Sleep(500 * time.Millisecond)
+				info, err := page.Info()
+				if err == nil && strings.Contains(info.URL, "/project/") {
+					fmt.Printf("Navigated to project: %s\n", info.URL)
+					return nil
+				}
 			}
-			return nil // Clicked but URL didn't change — might still work
+			return fmt.Errorf("clicked New project but URL did not change to /project/")
 		}
 	}
 	return fmt.Errorf("New project button not found")
