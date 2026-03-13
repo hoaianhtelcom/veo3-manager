@@ -53,12 +53,10 @@ func (e *Engine) Cancel() {
 }
 
 // RunPrompt executes the full pipeline for a single task:
-// 1. Navigate to video page
-// 2. Set settings (aspect ratio, output count)
-// 3. Input prompt via CDP
-// 4. Submit (click Create + capture media IDs)
-// 5. Poll for completion
-// 6. Download videos
+// 1. Navigate to video page (also ensures tokens are available)
+// 2. Submit via direct HTTP API (primary) or UI automation (fallback)
+// 3. Poll for completion
+// 4. Download videos
 func (e *Engine) RunPrompt(task *models.Task) (*PipelineResult, error) {
 	result := &PipelineResult{}
 
@@ -68,29 +66,46 @@ func (e *Engine) RunPrompt(task *models.Task) (*PipelineResult, error) {
 		return nil, fmt.Errorf("navigate: %w", err)
 	}
 
-	// Step 2: Set settings (opens dropdown, sets Video mode + aspect ratio + count)
-	e.emitStep(task.ID, "Đang cấu hình...")
-	if err := e.EnsureVideoMode(); err != nil {
-		fmt.Printf("warn: ensure video mode: %v\n", err)
-	}
-	if err := e.SetAspectRatio(task.AspectRatio); err != nil {
-		fmt.Printf("warn: set aspect ratio: %v\n", err)
-	}
-	if err := e.SetOutputCount(task.OutputCount); err != nil {
-		fmt.Printf("warn: set output count: %v\n", err)
-	}
-
-	// Step 3: Input prompt
-	e.emitStep(task.ID, "Đang nhập prompt...")
-	if err := e.InputPrompt(task.Prompt); err != nil {
-		return nil, fmt.Errorf("input prompt: %w", err)
-	}
-
-	// Step 4: Submit and capture media IDs
+	// Step 2: Submit via direct API (more reliable than browser hijacking).
+	// The browser page is needed for token extraction but we bypass the UI
+	// for the actual API call, avoiding flaky network interception.
 	e.emitStep(task.ID, "Đang gửi yêu cầu...")
-	mediaIDs, err := e.CaptureGenerationIDs()
+	model := task.Model
+	if model == "" {
+		model = DefaultModel
+	}
+	req := GenerationRequest{
+		Prompt:      task.Prompt,
+		AspectRatio: task.AspectRatio,
+		OutputCount: task.OutputCount,
+		Model:       model,
+	}
+	mediaIDs, err := e.SubmitGeneration(req)
 	if err != nil {
-		return nil, fmt.Errorf("submit: %w", err)
+		// Fallback: try UI-based submission (type prompt → click Create → capture response)
+		fmt.Printf("direct API failed: %v — falling back to UI automation\n", err)
+
+		e.emitStep(task.ID, "Đang cấu hình...")
+		if sErr := e.EnsureVideoMode(); sErr != nil {
+			fmt.Printf("warn: ensure video mode: %v\n", sErr)
+		}
+		if sErr := e.SetAspectRatio(task.AspectRatio); sErr != nil {
+			fmt.Printf("warn: set aspect ratio: %v\n", sErr)
+		}
+		if sErr := e.SetOutputCount(task.OutputCount); sErr != nil {
+			fmt.Printf("warn: set output count: %v\n", sErr)
+		}
+
+		e.emitStep(task.ID, "Đang nhập prompt...")
+		if inputErr := e.InputPrompt(task.Prompt); inputErr != nil {
+			return nil, fmt.Errorf("submit: direct API failed (%v), UI input failed: %w", err, inputErr)
+		}
+
+		e.emitStep(task.ID, "Đang gửi yêu cầu...")
+		mediaIDs, err = e.CaptureGenerationIDs()
+		if err != nil {
+			return nil, fmt.Errorf("submit: direct API and UI capture both failed: %w", err)
+		}
 	}
 	result.MediaIDs = mediaIDs
 
