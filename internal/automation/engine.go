@@ -68,10 +68,12 @@ func (e *Engine) RunPrompt(task *models.Task) (*PipelineResult, error) {
 		return nil, fmt.Errorf("navigate: %w", err)
 	}
 
-	// Step 2: Set settings
+	// Step 2: Set settings (opens dropdown, sets Video mode + aspect ratio + count)
 	e.emitStep(task.ID, "Đang cấu hình...")
+	if err := e.EnsureVideoMode(); err != nil {
+		fmt.Printf("warn: ensure video mode: %v\n", err)
+	}
 	if err := e.SetAspectRatio(task.AspectRatio); err != nil {
-		// Non-fatal: log and continue with default
 		fmt.Printf("warn: set aspect ratio: %v\n", err)
 	}
 	if err := e.SetOutputCount(task.OutputCount); err != nil {

@@ -9,7 +9,7 @@ export function Layout({ children }: LayoutProps) {
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar />
-      <main className="flex-1 bg-[#12141d] overflow-y-auto">{children}</main>
+      <main className="flex-1 bg-[#151720] overflow-y-auto">{children}</main>
     </div>
   );
 }

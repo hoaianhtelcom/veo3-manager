@@ -62,11 +62,9 @@ export function CreateVideo() {
 
       toast.success("Đã tạo task, bắt đầu xử lý...");
 
-      // Start generation in background
-      startGeneration(taskId).then(() => {
-        toast.success("Video đã tạo xong!");
-      }).catch(() => {
-        toast.error("Lỗi khi tạo video");
+      // Start generation in background (Go runs goroutine, returns immediately)
+      startGeneration(taskId).catch(() => {
+        toast.error("Lỗi khi khởi chạy tạo video");
       });
 
       // Reset form

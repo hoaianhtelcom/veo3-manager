@@ -16,7 +16,7 @@ import (
 	"veo3-manager/internal/models"
 )
 
-const googleLabsVideoURL = "https://labs.google/fx/tools/video-fx"
+const googleLabsFlowURL = "https://labs.google/fx/tools/flow"
 
 // Manager handles Chrome lifecycle, stealth, and token extraction.
 type Manager struct {
@@ -266,29 +266,61 @@ func (m *Manager) NavigateToVideoPage() error {
 }
 
 // navigateLocked performs the actual navigation (caller must hold mu).
+// Flow has two views: project list (/flow) and project editor (/flow/project/{uuid}).
+// The Slate editor only exists on the project editor page.
 func (m *Manager) navigateLocked() error {
-	// Use a 60-second timeout for the entire navigate+wait sequence.
 	page := m.page.Timeout(60 * time.Second)
 
 	info, err := page.Info()
-	if err == nil && strings.Contains(info.URL, "labs.google") {
-		return nil // Already there
+	if err == nil && strings.Contains(info.URL, "labs.google") && strings.Contains(info.URL, "/project/") {
+		return nil // Already on a project page
 	}
 
-	if err := page.Navigate(googleLabsVideoURL); err != nil {
+	// If on the project list page, click "New project" to enter the editor.
+	if err == nil && strings.Contains(info.URL, "labs.google/fx/tools/flow") && !strings.Contains(info.URL, "/project/") {
+		fmt.Println("On project list — clicking New project...")
+		if clickErr := m.clickNewProject(page); clickErr == nil {
+			return nil
+		}
+		fmt.Printf("warn: clickNewProject failed, navigating directly\n")
+	}
+
+	// Navigate to Flow page.
+	if err := page.Navigate(googleLabsFlowURL); err != nil {
 		return err
 	}
-	// Wait for the page to stabilize (no network activity for 2s).
 	if err := page.WaitStable(2 * time.Second); err != nil {
 		fmt.Printf("warn: WaitStable: %v (continuing anyway)\n", err)
 	}
-	// Try to find the Slate editor (5s soft timeout).
-	// Google Labs UI may change — don't hard-fail if the editor isn't found.
-	editorPage := m.page.Timeout(5 * time.Second)
-	if _, err := editorPage.Element("[data-slate-editor]"); err != nil {
-		fmt.Printf("warn: Slate editor not found within 5s (page may still be usable): %v\n", err)
+
+	// Click "New project" to enter the project editor.
+	if err := m.clickNewProject(page); err != nil {
+		fmt.Printf("warn: clickNewProject: %v (page may still be usable)\n", err)
 	}
 	return nil
+}
+
+// clickNewProject finds and clicks the "New project" button on the project list page.
+func (m *Manager) clickNewProject(page *rod.Page) error {
+	buttons, err := page.Elements("button")
+	if err != nil {
+		return fmt.Errorf("find buttons: %w", err)
+	}
+	for _, btn := range buttons {
+		text, _ := btn.Text()
+		if strings.Contains(text, "New project") {
+			btn.MustClick()
+			time.Sleep(2 * time.Second)
+			// Verify we're now on a project page.
+			info, err := page.Info()
+			if err == nil && strings.Contains(info.URL, "/project/") {
+				fmt.Printf("Navigated to project: %s\n", info.URL)
+				return nil
+			}
+			return nil // Clicked but URL didn't change — might still work
+		}
+	}
+	return fmt.Errorf("New project button not found")
 }
 
 // GetDebugInfo returns browser status info for the Settings page.

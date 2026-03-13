@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { Search, ChevronDown } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import type { VideoStatus } from "../../types";
 
@@ -10,7 +10,6 @@ interface VideoFiltersProps {
 
 const filters: { value: VideoStatus | "all"; label: string }[] = [
   { value: "all", label: "Tất cả" },
-  { value: "pending", label: "Chờ" },
   { value: "running", label: "Đang tạo" },
   { value: "completed", label: "Hoàn thành" },
   { value: "failed", label: "Lỗi" },
@@ -45,21 +44,25 @@ export function VideoFilters({
         />
       </div>
 
-      {/* Status Filter */}
-      <div className="flex gap-1 bg-[#1a1d27] border border-gray-700/50 rounded-xl p-1">
-        {filters.map((f) => (
-          <button
-            key={f.value}
-            onClick={() => onFilterChange(f.value)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-              activeFilter === f.value
-                ? "bg-blue-600 text-white"
-                : "text-gray-400 hover:text-gray-200"
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+      {/* Status Filter Dropdown */}
+      <div className="relative">
+        <select
+          value={activeFilter}
+          onChange={(e) =>
+            onFilterChange(e.target.value as VideoStatus | "all")
+          }
+          className="appearance-none bg-[#1a1d27] border border-gray-700/50 rounded-xl px-4 py-2.5 pr-9 text-sm text-gray-200 transition-colors focus:outline-none focus:border-blue-500/50 cursor-pointer"
+        >
+          {filters.map((f) => (
+            <option key={f.value} value={f.value}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          size={14}
+          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none"
+        />
       </div>
     </div>
   );

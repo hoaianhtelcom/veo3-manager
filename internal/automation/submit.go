@@ -8,8 +8,9 @@ import (
 	"github.com/go-rod/rod"
 )
 
-// ClickCreate finds and clicks the "Create" button, filtered by y > 680px
-// (multiple similar buttons exist on the page).
+// ClickCreate finds and clicks the prompt submit "Create" button.
+// The correct button contains "arrow_forward" icon + "Create" text (class sc-45319f81-4).
+// The OTHER "Create" button (with "add_2" icon, aria-haspopup="dialog") opens the asset picker.
 func (e *Engine) ClickCreate() error {
 	page := e.browserMgr.GetPage()
 	if page == nil {
@@ -22,27 +23,19 @@ func (e *Engine) ClickCreate() error {
 	}
 
 	for _, btn := range buttons {
-		text, err := btn.Text()
-		if err != nil {
+		text, _ := btn.Text()
+		if !strings.Contains(text, "Create") {
 			continue
 		}
-		if strings.TrimSpace(text) != "Create" {
-			continue
-		}
-
-		// Filter by y position > 680px to find the correct Create button
-		shape, err := btn.Shape()
-		if err != nil {
-			continue
-		}
-		box := shape.Box()
-		if box.Y > 680 {
+		// The submit button has "arrow_forward" icon, NOT "add_2".
+		html, _ := btn.HTML()
+		if strings.Contains(html, "arrow_forward") {
 			btn.MustClick()
 			return nil
 		}
 	}
 
-	return fmt.Errorf("Create button not found (no button with text 'Create' at y > 680)")
+	return fmt.Errorf("Create button not found (looking for button with arrow_forward + Create)")
 }
 
 // CaptureGenerationIDs intercepts the network request after clicking Create

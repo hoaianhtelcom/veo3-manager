@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { toast } from "sonner";
 import type { VideoTask, VideoStatus, AutomationEvent } from "../types";
 import { parseTags, parseVideoPaths, parseMediaIds } from "../types";
 import {
@@ -133,9 +134,8 @@ export const useVideoStore = create<VideoState>((set, get) => ({
   startGeneration: async (taskId) => {
     set({ activeTaskId: taskId, automationStep: "" });
     await StartGeneration(taskId);
-    set({ activeTaskId: null, automationStep: "" });
-    await get().fetchTasks();
-    await get().fetchStats();
+    // Note: StartGeneration returns immediately — the Go backend runs a goroutine.
+    // Completion is signaled via task:updated events which update state below.
   },
 }));
 
@@ -143,11 +143,33 @@ export const useVideoStore = create<VideoState>((set, get) => ({
 EventsOn("task:updated", (task: unknown) => {
   const t = task as models.Task;
   const converted = toVideoTask(t);
-  useVideoStore.setState((state) => ({
-    tasks: state.tasks.map((existing) =>
-      existing.id === converted.id ? converted : existing
-    ),
-  }));
+  const state = useVideoStore.getState();
+
+  // Update task in list (or append if new)
+  const exists = state.tasks.some((e) => e.id === converted.id);
+  const tasks = exists
+    ? state.tasks.map((e) => (e.id === converted.id ? converted : e))
+    : [converted, ...state.tasks];
+
+  const updates: Partial<VideoState> = { tasks };
+
+  // Reset active state when the running task completes or fails
+  if (
+    state.activeTaskId === converted.id &&
+    (converted.status === "completed" || converted.status === "failed")
+  ) {
+    updates.activeTaskId = null;
+    updates.automationStep = "";
+    state.fetchStats();
+
+    if (converted.status === "completed") {
+      toast.success(`Video #${converted.id} đã tạo xong!`);
+    } else {
+      toast.error(`Video #${converted.id} thất bại: ${converted.errorMessage || "Lỗi không xác định"}`);
+    }
+  }
+
+  useVideoStore.setState(updates);
 });
 
 EventsOn("automation:step", (event: unknown) => {
